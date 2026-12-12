@@ -293,4 +293,19 @@ cualquiera de las marcadas.
 
 ---
 
+## 26. Exportar combinado: Sin Stock + Sin Probador + Agotados
+
+**Problema**: para pedirle a un buscador que confirme si estos perfumes
+siguen sin aparecer o si ya hay dónde conseguirlos, hoy no hay un solo
+botón que junte las tres listas — hay que usar los tres botones
+"🔍 Exportar listado" por separado (uno en cada sección de Pendientes:
+Sin Stock, Sin Probador, Agotados) y pegarlos a mano.
+
+**Idea de solución**: un botón combinado en Datos, tipo "🔍 Exportar Sin
+Stock + Sin Probador + Agotados", que arme un solo texto con las tres
+secciones agrupadas (mismo formato `# Encabezado` + nombres, uno por
+línea, que ya usa el resto de los exports).
+
+---
+
 *(Agregar más ideas acá abajo a medida que surjan, en el mismo formato.)*
