@@ -7,9 +7,11 @@ const content = document.getElementById('coleccion-content');
 const searchInput = document.getElementById('buscar-coleccion');
 const sortBtn = document.getElementById('btn-orden-coleccion');
 const filtroRepisa = document.getElementById('filtro-repisa-coleccion');
+const btnFiltroPendientes = document.getElementById('btn-filtro-pendientes-coleccion');
 const btnRepisas = document.getElementById('btn-repisas');
 let items = [];
 let sortMode = 'nombre'; // 'nombre' | 'fecha' | 'nota'
+let onlyPendientes = false;
 
 const SORT_LABEL = {
   nombre: 'Ordenar: Nombre',
@@ -36,6 +38,9 @@ function currentFiltered() {
   }
   if (filtroRepisa.value) {
     list = list.filter((p) => p.repisa_id === filtroRepisa.value);
+  }
+  if (onlyPendientes) {
+    list = list.filter((p) => !p.repisa_id || p.nota == null);
   }
   list = [...list];
   if (sortMode === 'fecha') {
@@ -78,6 +83,12 @@ function draw(list) {
 
 searchInput.addEventListener('input', refresh);
 filtroRepisa.addEventListener('change', refresh);
+
+btnFiltroPendientes.addEventListener('click', () => {
+  onlyPendientes = !onlyPendientes;
+  btnFiltroPendientes.classList.toggle('active', onlyPendientes);
+  refresh();
+});
 
 sortBtn.addEventListener('click', () => {
   sortMode = sortMode === 'nombre' ? 'fecha' : sortMode === 'fecha' ? 'nota' : 'nombre';
