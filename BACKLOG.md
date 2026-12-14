@@ -276,35 +276,40 @@ vez que aparece (en vez de exigir crearlas todas a mano antes).
 
 ---
 
-## 25. Filtrar Colección por nota (selección múltiple), combinable con repisa
+## ~~25. Filtrar Colección por nota (selección múltiple), combinable con repisa~~ — Hecho (v25)
 
-**Problema**: hoy se puede filtrar Colección por repisa, pero no por
-nota — no hay forma de preguntar, por ejemplo, "¿qué perfumes con nota
-7 tengo en la Repisa 2?" sin revisar tarjeta por tarjeta.
-
-**Idea de solución**: agregar un filtro por nota combinable con el de
-repisa (ambos se aplican a la vez, como ya hace la búsqueda por texto).
-Se decidió NO usar un `<select multiple>` nativo (incómodo en celular,
-hay que mantener presionado para elegir varios) — en su lugar, una
-lista de checkboxes del 1 al 7 (mismo patrón visual que la selección de
-tiendas en "Exportar tienda", Datos), donde se pueden marcar varias
-notas a la vez y el filtro muestra los perfumes que coincidan con
-cualquiera de las marcadas.
+Implementado como una fila de checkboxes del 1 al 7 (mismo patrón visual
+que la selección de tiendas en "Exportar tienda") bajo los filtros de
+Colección, con multiselección y sin nada marcado = muestra todo. Como la
+nota admite medios puntos, el filtro redondea hacia abajo (6,5 cuenta
+como 6) y lo indica en un texto de ayuda. Se combina con repisa,
+"⏳ Pendientes", búsqueda por nombre y el orden Nombre/Fecha/Nota; es un
+filtro del lado del cliente sobre los datos ya cargados.
 
 ---
 
-## 26. Exportar combinado: Sin Stock + Sin Probador + Agotados
+## ~~26. Exportar combinado: Sin Stock + Sin Probador + Agotados~~ — Hecho (v25)
 
-**Problema**: para pedirle a un buscador que confirme si estos perfumes
-siguen sin aparecer o si ya hay dónde conseguirlos, hoy no hay un solo
-botón que junte las tres listas — hay que usar los tres botones
-"🔍 Exportar listado" por separado (uno en cada sección de Pendientes:
-Sin Stock, Sin Probador, Agotados) y pegarlos a mano.
+Implementado como botón "🔍 Exportar sin stock, sin probador y agotados"
+en Datos: un solo texto con tres secciones (`# Sin Stock`,
+`# Sin Probador`, `# Agotados`), un nombre por línea (el mismo formato
+que usan los exportadores individuales) y "(vacío)" si alguna sección no
+tiene perfumes. Los exportadores individuales no se tocaron.
 
-**Idea de solución**: un botón combinado en Datos, tipo "🔍 Exportar Sin
-Stock + Sin Probador + Agotados", que arme un solo texto con las tres
-secciones agrupadas (mismo formato `# Encabezado` + nombres, uno por
-línea, que ya usa el resto de los exports).
+---
+
+## ~~27. Aviso de duplicados con tercera salida~~ — Hecho (v25)
+
+Cuando alguna coincidencia del aviso al crear un perfume está en Por
+Probar, el aviso ahora muestra el nombre completo del perfume existente
+junto a lo que escribió el usuario, con sus tiendas y precios, y suma un
+tercer botón "Es el mismo: agregar como otra tienda" que abre el flujo
+de "+ Otra tienda" sobre el perfume existente con la tienda y el precio
+ya cargados (sin crear un perfume nuevo). Si la tienda elegida ya está
+registrada para ese perfume, lo rechaza con un mensaje y deja al
+usuario en el aviso. Si la coincidencia es de Colección, Lista Negra o
+Pendientes, el aviso funciona como antes. Sin cambios de schema ni de la
+detección de similitud.
 
 ---
 

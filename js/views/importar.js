@@ -225,6 +225,48 @@ function mostrarExportRepisasNotas(texto, total) {
   });
 }
 
+document.getElementById('btn-exportar-pendientes-combinado').addEventListener('click', async () => {
+  try {
+    const [pendientesProbar, agotados] = await Promise.all([
+      api.listarPendientesProbar(),
+      api.listarAgotados(),
+    ]);
+    const sinStock = pendientesProbar.filter((p) => p.motivo !== 'sin_probador');
+    const sinProbador = pendientesProbar.filter((p) => p.motivo === 'sin_probador');
+    const seccion = (titulo, lista) => `# ${titulo}\n${lista.length ? lista.map((p) => p.nombre_perfume).join('\n') : '(vacío)'}`;
+    const texto = [
+      seccion('Sin Stock', sinStock),
+      seccion('Sin Probador', sinProbador),
+      seccion('Agotados', agotados),
+    ].join('\n\n');
+    mostrarExportPendientesCombinado(texto);
+  } catch (err) {
+    toast('Error: ' + err.message, true);
+  }
+});
+
+function mostrarExportPendientesCombinado(texto) {
+  const el = openModal(`
+    <h3>Exportar — Sin Stock, Sin Probador y Agotados</h3>
+    <textarea id="export-pendientes-combinado-texto" rows="14" readonly
+      style="width:100%; font-family:ui-monospace,monospace; font-size:0.8rem; white-space:pre-wrap;">${escapeHtml(texto)}</textarea>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-secondary" data-action="cerrar">Cerrar</button>
+      <button type="button" class="btn btn-primary" data-action="copiar">Copiar</button>
+    </div>
+  `);
+  el.querySelector('[data-action="cerrar"]').addEventListener('click', closeModal);
+  el.querySelector('[data-action="copiar"]').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(texto);
+      toast('Copiado al portapapeles');
+    } catch (err) {
+      el.querySelector('#export-pendientes-combinado-texto').select();
+      toast('No se pudo copiar automático — seleccionamos el texto, cópialo con Ctrl/Cmd+C', true);
+    }
+  });
+}
+
 function mostrarExportTienda(cantidadTiendas, texto) {
   const el = openModal(`
     <h3>Exportar — ${cantidadTiendas} tienda${cantidadTiendas === 1 ? '' : 's'}</h3>

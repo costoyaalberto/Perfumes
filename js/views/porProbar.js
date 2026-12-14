@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { getTiendas } from '../store.js';
-import { openModal, closeModal, confirmDialog } from '../modal.js';
-import { buscarCoincidencias, renderCoincidenciasHtml } from '../duplicados.js';
+import { openModal, closeModal, confirmDialog, choiceDialog } from '../modal.js';
+import { buscarCoincidencias, renderCoincidenciasHtml, agruparPorProbar } from '../duplicados.js';
 import { formatCLP, formatFecha, escapeHtml, normalizarNombre, toast, toastConAccion } from '../utils.js';
 
 const content = document.getElementById('por-probar-content');
@@ -573,7 +573,7 @@ async function handleNoMeGusto(row) {
   });
 }
 
-async function handleAgregarTienda(row) {
+async function handleAgregarTienda(row, preset = {}) {
   const todasTiendas = await getTiendas();
   const yaListadas = new Set(rows.filter((r) => r.por_probar_id === row.por_probar_id).map((r) => r.tienda_id));
   const disponibles = todasTiendas.filter((t) => t.activa && !yaListadas.has(t.id));
@@ -584,7 +584,7 @@ async function handleAgregarTienda(row) {
   const el = openModal(`
     <h3>Agregar tienda — ${escapeHtml(row.nombre_perfume)}</h3>
     <form id="form-agregar-tienda">
-      ${storeAndPriceFieldsHtml(disponibles, {}, true)}
+      ${storeAndPriceFieldsHtml(disponibles, preset, true)}
       <div class="modal-actions">
         <button type="button" class="btn btn-secondary" data-action="cancel">Cancelar</button>
         <button type="submit" class="btn btn-primary">Agregar</button>
@@ -708,16 +708,36 @@ document.getElementById('btn-nuevo-perfume').addEventListener('click', async () 
 
     const matches = await buscarCoincidencias(nombre);
     if (matches.length) {
-      const proceed = await confirmDialog({
-        title: 'Posible duplicado',
-        message: renderCoincidenciasHtml(matches) + '¿Deseas agregarlo de todas formas?',
-        confirmLabel: 'Continuar de todas formas',
-      });
-      // confirmDialog reutiliza el mismo overlay, así que reemplaza el
-      // formulario en pantalla; si el usuario confirma, ya tenemos los
-      // datos capturados en fd y podemos guardar directamente.
-      if (!proceed) {
+      const grupos = agruparPorProbar(matches, rows);
+      // confirmDialog/choiceDialog reutilizan el mismo overlay, así que
+      // reemplazan el formulario en pantalla; si el usuario confirma, ya
+      // tenemos los datos capturados en fd y podemos guardar directamente.
+      let decision;
+      if (grupos.length) {
+        decision = await dialogoDuplicadoPorProbar(matches, grupos, nombre, fd.get('tienda_id'));
+      } else {
+        const proceed = await confirmDialog({
+          title: 'Posible duplicado',
+          message: renderCoincidenciasHtml(matches) + '¿Deseas agregarlo de todas formas?',
+          confirmLabel: 'Continuar de todas formas',
+        });
+        decision = proceed ? 'crear' : 'cancelar';
+      }
+      if (decision === 'cancelar') {
         reopenNuevoPerfumeModal(nombre, fd);
+        return;
+      }
+      if (decision.startsWith('mismo:')) {
+        const porProbarId = decision.slice('mismo:'.length);
+        const existente = rows.find((r) => r.por_probar_id === porProbarId);
+        handleAgregarTienda(existente, {
+          tienda_id: fd.get('tienda_id'),
+          precio: fd.get('precio'),
+          comentario: fd.get('comentario'),
+          disponibilidad: fd.get('disponibilidad'),
+          modalidad: fd.get('modalidad'),
+          es_tester: fd.get('es_tester') === 'on',
+        });
         return;
       }
     }
@@ -744,6 +764,33 @@ document.getElementById('btn-nuevo-perfume').addEventListener('click', async () 
     }
   });
 });
+
+// Aviso de duplicado cuando alguna coincidencia está en Por Probar: además de
+// cancelar / crear igual, permite sumar la tienda al perfume que ya existe.
+function dialogoDuplicadoPorProbar(matches, grupos, nombreIngresado, tiendaIdIngresada) {
+  const unico = grupos.length === 1;
+  return choiceDialog({
+    title: 'Posible duplicado',
+    message: renderCoincidenciasHtml(matches, { nombreIngresado, gruposPorProbar: grupos }),
+    opciones: [
+      { label: 'Cancelar', value: 'cancelar', className: 'btn-secondary' },
+      ...grupos.map((g) => ({
+        label: unico ? 'Es el mismo: agregar como otra tienda' : `Es «${escapeHtml(g.nombre_perfume)}»: agregar como otra tienda`,
+        value: `mismo:${g.por_probar_id}`,
+        className: 'btn-success',
+      })),
+      { label: 'Continuar de todas formas', value: 'crear', className: 'btn-primary' },
+    ],
+    validar: (value) => {
+      if (!value.startsWith('mismo:')) return null;
+      const grupo = grupos.find((g) => g.por_probar_id === value.slice('mismo:'.length));
+      const yaRegistrada = grupo && grupo.tiendas.find((t) => t.tienda_id === tiendaIdIngresada);
+      return yaRegistrada
+        ? `«${grupo.nombre_perfume}» ya está registrado en ${yaRegistrada.tienda_nombre}. Cancela y elige otra tienda en el formulario, o continúa de todas formas.`
+        : null;
+    },
+  });
+}
 
 async function reopenNuevoPerfumeModal(nombre, fd) {
   // El usuario canceló el aviso de duplicado: reabre el formulario con

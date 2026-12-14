@@ -8,6 +8,7 @@ const searchInput = document.getElementById('buscar-coleccion');
 const sortBtn = document.getElementById('btn-orden-coleccion');
 const filtroRepisa = document.getElementById('filtro-repisa-coleccion');
 const btnFiltroPendientes = document.getElementById('btn-filtro-pendientes-coleccion');
+const filtroNota = document.getElementById('filtro-nota-coleccion');
 const btnRepisas = document.getElementById('btn-repisas');
 let items = [];
 let sortMode = 'nombre'; // 'nombre' | 'fecha' | 'nota'
@@ -41,6 +42,11 @@ function currentFiltered() {
   }
   if (onlyPendientes) {
     list = list.filter((p) => !p.repisa_id || p.nota == null);
+  }
+  const notas = [...filtroNota.querySelectorAll('input:checked')].map((i) => Number(i.value));
+  if (notas.length) {
+    // redondeo hacia abajo: una nota 6,5 cuenta como 6
+    list = list.filter((p) => p.nota != null && notas.includes(Math.floor(Number(p.nota))));
   }
   list = [...list];
   if (sortMode === 'fecha') {
@@ -83,6 +89,7 @@ function draw(list) {
 
 searchInput.addEventListener('input', refresh);
 filtroRepisa.addEventListener('change', refresh);
+filtroNota.addEventListener('change', refresh);
 
 btnFiltroPendientes.addEventListener('click', () => {
   onlyPendientes = !onlyPendientes;

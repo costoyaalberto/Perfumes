@@ -32,7 +32,7 @@
     <h1>🧴 Perfumes</h1>
     <div class="topbar-right">
       <button id="btn-buscar-global" class="btn-icon" title="Buscar en todo">🔍</button>
-      <span class="version-tag">v24</span>
+      <span class="version-tag">v25</span>
       <button id="btn-logout" class="btn-icon" title="Cerrar sesión en este dispositivo">⏻</button>
     </div>
   </header>
@@ -106,6 +106,19 @@
         <button id="btn-filtro-pendientes-coleccion" class="btn btn-outline btn-sm toggle-btn">⏳ Pendientes</button>
         <button id="btn-repisas" class="btn btn-outline btn-sm">🗄 Repisas</button>
       </div>
+      <div class="filter-row" style="align-items:center; margin-bottom:4px;">
+        <span class="import-format" style="margin:0;">Nota:</span>
+        <div id="filtro-nota-coleccion" class="radio-group">
+          <label><input type="checkbox" value="1" /> 1</label>
+          <label><input type="checkbox" value="2" /> 2</label>
+          <label><input type="checkbox" value="3" /> 3</label>
+          <label><input type="checkbox" value="4" /> 4</label>
+          <label><input type="checkbox" value="5" /> 5</label>
+          <label><input type="checkbox" value="6" /> 6</label>
+          <label><input type="checkbox" value="7" /> 7</label>
+        </div>
+      </div>
+      <p class="import-format" style="margin-bottom:14px;">Marca una o más notas. Las notas con medio punto cuentan hacia abajo: 6,5 aparece al marcar el 6.</p>
       <div id="coleccion-content" class="content"></div>
     </section>
 
@@ -136,6 +149,7 @@
         <button id="btn-exportar-tienda" class="btn btn-outline btn-block">🔍 Exportar tienda</button>
         <button id="btn-exportar-referencias" class="btn btn-outline btn-block">🧬 Exportar referencias faltantes</button>
         <button id="btn-exportar-repisas-notas" class="btn btn-outline btn-block">📦 Exportar para asignar repisas y notas</button>
+        <button id="btn-exportar-pendientes-combinado" class="btn btn-outline btn-block">🔍 Exportar sin stock, sin probador y agotados</button>
       </div>
       <div class="view-header"><h2 style="font-size:1.05rem;">Actualizar referencias (Colección / Lista Negra)</h2></div>
       <div id="actualizar-referencias-content" class="content"></div>
