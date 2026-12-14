@@ -176,6 +176,7 @@ function cardHtml(r) {
         ${dispChip}
         ${modChip}
       </div>
+      ${tambienEnHtml(r)}
       ${r.comentario ? `<div class="card-comment">${escapeHtml(r.comentario)}</div>` : ''}
       <div class="card-actions">
         <button class="btn btn-success btn-sm" data-action="me-gusto">Me gustó</button>
@@ -185,6 +186,20 @@ function cardHtml(r) {
       </div>
     </div>
   `;
+}
+
+// Las otras tiendas donde está el mismo perfume, con su precio (derivado de
+// las filas ya cargadas; sin columnas nuevas). Usa todas las filas, no las
+// filtradas, así el aviso no depende de la búsqueda activa.
+function tambienEnHtml(r) {
+  const otras = rows.filter((x) => x.por_probar_id === r.por_probar_id && x.por_probar_tienda_id !== r.por_probar_tienda_id);
+  if (!otras.length) return '';
+  const partes = otras.map((x) => {
+    const precio = x.precio != null ? ` ${formatCLP(x.precio)}` : '';
+    const sinProbador = x.disponibilidad === 'sin_probador' ? ' (sin probador)' : '';
+    return `${escapeHtml(x.tienda_nombre)}${precio}${sinProbador}`;
+  });
+  return `<div class="card-tambien"><span class="chip chip-try">También en</span> ${partes.join(' · ')}</div>`;
 }
 
 function cardHtmlPendienteCompra(p) {
@@ -308,7 +323,7 @@ async function handleEditar(row) {
         <input type="number" name="precio" min="0" step="1" value="${row.precio ?? ''}" />
       </div>
       <div class="form-row">
-        <label>Comentario</label>
+        <label>${rows.filter((r) => r.por_probar_id === row.por_probar_id).length >= 2 ? 'Comentario (compartido en todas las tiendas)' : 'Comentario'}</label>
         <textarea name="comentario" rows="2">${escapeHtml(row.comentario || '')}</textarea>
       </div>
       <div class="form-row">
@@ -575,16 +590,23 @@ async function handleNoMeGusto(row) {
 
 async function handleAgregarTienda(row, preset = {}) {
   const todasTiendas = await getTiendas();
-  const yaListadas = new Set(rows.filter((r) => r.por_probar_id === row.por_probar_id).map((r) => r.tienda_id));
+  const filasPerfume = rows.filter((r) => r.por_probar_id === row.por_probar_id);
+  const yaListadas = new Set(filasPerfume.map((r) => r.tienda_id));
   const disponibles = todasTiendas.filter((t) => t.activa && !yaListadas.has(t.id));
   if (!disponibles.length) {
     toast('Ya está listado en todas las tiendas activas', true);
     return;
   }
+  // El comentario es del perfume: se precarga el que ya tiene (de la tarjeta
+  // tocada o, si esa no tiene, de cualquiera de sus filas). Si el perfume no
+  // tiene ninguno y el usuario ya había escrito uno (aviso de duplicados), se
+  // usa ese.
+  const comentarioActual = row.comentario || (filasPerfume.find((r) => r.comentario) || {}).comentario || '';
   const el = openModal(`
     <h3>Agregar tienda — ${escapeHtml(row.nombre_perfume)}</h3>
     <form id="form-agregar-tienda">
-      ${storeAndPriceFieldsHtml(disponibles, preset, true)}
+      ${storeAndPriceFieldsHtml(disponibles, { ...preset, comentario: comentarioActual || preset.comentario || '' }, true)}
+      <p class="import-format">El comentario es del perfume: si lo cambias aquí, se actualiza en todas sus tiendas.</p>
       <div class="modal-actions">
         <button type="button" class="btn btn-secondary" data-action="cancel">Cancelar</button>
         <button type="submit" class="btn btn-primary">Agregar</button>
@@ -595,6 +617,7 @@ async function handleAgregarTienda(row, preset = {}) {
   el.querySelector('#form-agregar-tienda').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const fd = new FormData(ev.target);
+    const normalizar = (t) => (t || '').replace(/\r\n/g, '\n').trim();
     try {
       await api.agregarTiendaAPorProbar({
         p_por_probar_id: row.por_probar_id,
@@ -604,6 +627,7 @@ async function handleAgregarTienda(row, preset = {}) {
         p_disponibilidad: fd.get('disponibilidad'),
         p_modalidad: fd.get('modalidad'),
         p_es_tester: fd.get('es_tester') === 'on',
+        p_sincronizar_comentario: normalizar(fd.get('comentario')) !== normalizar(comentarioActual),
       });
       closeModal();
       toast('Tienda agregada');

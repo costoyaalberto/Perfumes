@@ -438,11 +438,17 @@ begin
 end;
 $$;
 
+-- El comentario es del perfume, no de la tienda: la fila nueva lo recibe
+-- (el cliente lo precarga desde las filas existentes) y, si el usuario lo
+-- editó al agregar la tienda (p_sincronizar_comentario), se aplica también a
+-- todas las demás filas del perfume. Si no lo editó, las otras filas quedan
+-- como estaban (no se pisan comentarios viejos que todavía no se unificaron).
 drop function if exists public.agregar_tienda_a_por_probar(uuid, uuid, uuid, numeric, text, text, text);
+drop function if exists public.agregar_tienda_a_por_probar(uuid, uuid, uuid, numeric, text, text, text, boolean);
 create or replace function public.agregar_tienda_a_por_probar(
   p_token uuid, p_por_probar_id uuid, p_tienda_id uuid,
   p_precio numeric, p_comentario text, p_disponibilidad text, p_modalidad text,
-  p_es_tester boolean default false
+  p_es_tester boolean default false, p_sincronizar_comentario boolean default false
 )
 returns uuid
 language plpgsql security definer set search_path = public
@@ -455,6 +461,10 @@ begin
     values (p_por_probar_id, p_tienda_id, p_precio, p_comentario,
             coalesce(p_disponibilidad, 'con_probador'), coalesce(p_modalidad, 'comprar_aqui'), coalesce(p_es_tester, false))
     returning id into v_id;
+
+  if coalesce(p_sincronizar_comentario, false) then
+    update por_probar_tienda set comentario = p_comentario where por_probar_id = p_por_probar_id;
+  end if;
   return v_id;
 end;
 $$;
@@ -715,9 +725,11 @@ language plpgsql security definer set search_path = public
 as $$
 declare
   v_por_probar_id uuid;
+  v_comentario_anterior text;
 begin
   perform check_token(p_token);
-  select por_probar_id into v_por_probar_id from por_probar_tienda where id = p_por_probar_tienda_id;
+  select por_probar_id, comentario into v_por_probar_id, v_comentario_anterior
+    from por_probar_tienda where id = p_por_probar_tienda_id;
   if v_por_probar_id is null then
     raise exception 'No se encontró el registro';
   end if;
@@ -733,6 +745,14 @@ begin
         modalidad = coalesce(p_modalidad, modalidad),
         es_tester = coalesce(p_es_tester, false)
     where id = p_por_probar_tienda_id;
+
+  -- El comentario es del perfume, no de la tienda: si el usuario lo cambió,
+  -- se aplica a todas las filas del perfume en esta misma transacción. Si
+  -- solo cambió precio/disponibilidad/etc., las otras filas no se tocan
+  -- (así no se pisan comentarios viejos que todavía no se unificaron).
+  if coalesce(replace(p_comentario, E'\r\n', E'\n'), '') is distinct from coalesce(replace(v_comentario_anterior, E'\r\n', E'\n'), '') then
+    update por_probar_tienda set comentario = p_comentario where por_probar_id = v_por_probar_id;
+  end if;
 end;
 $$;
 
@@ -1618,7 +1638,7 @@ grant execute on function public.crear_tienda(uuid, text) to anon;
 grant execute on function public.set_tienda_activa(uuid, uuid, boolean) to anon;
 grant execute on function public.listar_por_probar(uuid) to anon;
 grant execute on function public.crear_por_probar(uuid, text, text, uuid, numeric, text, text, text, numeric, boolean) to anon;
-grant execute on function public.agregar_tienda_a_por_probar(uuid, uuid, uuid, numeric, text, text, text, boolean) to anon;
+grant execute on function public.agregar_tienda_a_por_probar(uuid, uuid, uuid, numeric, text, text, text, boolean, boolean) to anon;
 grant execute on function public.marcar_sin_probador(uuid, uuid) to anon;
 grant execute on function public.me_gusto(uuid, uuid, numeric, text, uuid) to anon;
 grant execute on function public.no_me_gusto(uuid, uuid, text) to anon;

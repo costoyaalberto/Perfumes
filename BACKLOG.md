@@ -313,49 +313,34 @@ detección de similitud.
 
 ---
 
-## 28. Comentario compartido entre las tiendas de un perfume + badge "También en"
+## ~~28. Comentario compartido entre las tiendas de un perfume + badge "También en"~~ — Hecho (v27)
 
-**Problema**: el comentario se guarda hoy en cada fila perfume-tienda
-(`por_probar_tienda.comentario`), pero el usuario lo escribe siempre
-sobre el perfume, no sobre la tienda. Editarlo desde una tarjeta solo
-cambia esa tienda (`editar_por_probar` actualiza una única fila), así
-que el mismo perfume puede mostrar comentarios distintos según la
-tienda. Además, desde una tarjeta no se ve de un vistazo en qué otras
-tiendas está el perfume ni a qué precio.
+Implementado tal cual el diseño decidido, sin columnas nuevas ni
+migración de datos (pero con funciones SQL cambiadas, así que esta
+versión lleva schema).
 
-**Idea de solución** (diseño ya decidido): se mantiene la columna y la
-estructura actual, pero todas las filas de un mismo perfume comparten el
-mismo comentario, aplicado desde las RPC. Precio, disponibilidad y
-modalidad siguen siendo por tienda; la referencia ya es compartida.
-
-- *Sincronización (parte A)*: al guardar el comentario desde el modal de
-  cualquier tarjeta, actualizar el de todas las filas del perfume en la
-  misma transacción. "+ Otra tienda" y el botón "Es el mismo: agregar
-  como otra tienda" del aviso de duplicados precargan el comentario del
-  perfume en la fila nueva (si el usuario lo edita ahí, se sincroniza
-  igual). Crear un perfume nuevo y la importación masiva no cambian (la
-  importación no fuerza sincronización: si un perfume trae comentarios
-  distintos por línea, cada fila conserva el suyo). Sin migración ni
-  backfill: los perfumes que ya están en varias tiendas conservan sus
-  comentarios hasta que el usuario edite el de cada uno una vez. Mover a
-  Sin Stock/Sin Probador/Agotados/Pendientes/Colección/Lista Negra,
-  "Deshacer" y los exportadores no cambian (siguen leyendo el comentario
-  de la fila). En el modal de edición, si el perfume está en dos o más
-  tiendas, la etiqueta pasa a "Comentario (compartido en todas las
-  tiendas)".
-- *Badge "También en" (parte B)*: en cada tarjeta de Por Probar cuyo
-  perfume esté en dos o más tiendas, una línea con las otras tiendas y su
-  precio (ej. `También en: Sairam $16.000 · Yauras $16.000`; sin precio,
-  solo el nombre; si esa otra tienda está sin probador, indicarlo breve).
-  Derivado de las filas existentes, sin columnas nuevas, sin desplazar
-  los botones de la tarjeta y sin tocar la numeración fija de tarjetas.
-
-**Al implementar** (notas de revisión): no requiere columnas ni
-migración de datos, pero SÍ hay que cambiar funciones SQL —
-`editar_por_probar` (sincronizar el comentario en todas las filas del
-perfume) y `agregar_tienda_a_por_probar` si la fila nueva edita el
-comentario—, por lo que esa versión llevará un `schema` para correr en
-Supabase (a diferencia de v24-v26). La parte B es solo cliente.
+- *Sincronización*: `editar_por_probar` aplica el comentario a todas las
+  filas del perfume en la misma transacción. Se decidió que solo
+  sincroniza si el comentario realmente cambió (comparando sin
+  distinguir `\r\n` de `\n`, que es como lo manda un textarea): si el
+  usuario guarda la tarjeta cambiando solo el precio o la disponibilidad,
+  los comentarios viejos de las otras tiendas no se pisan — se unifican
+  cuando el usuario edita el comentario de ese perfume una vez.
+  `agregar_tienda_a_por_probar` recibe un parámetro nuevo
+  `p_sincronizar_comentario` (por defecto false, así una app vieja en
+  caché sigue funcionando); el cliente lo manda en true solo si el
+  usuario editó el comentario al agregar la tienda. "+ Otra tienda" y
+  "Es el mismo: agregar como otra tienda" precargan el comentario del
+  perfume existente (si el perfume no tenía ninguno y el usuario ya había
+  escrito uno al crearlo, se usa ese y se sincroniza). Crear perfume
+  nuevo, importación masiva, los movimientos entre listas, "Deshacer" y
+  los exportadores no cambiaron. La etiqueta del modal de editar pasa a
+  "Comentario (compartido en todas las tiendas)" cuando el perfume está
+  en dos o más tiendas.
+- *Badge "También en"*: línea bajo los chips de cada tarjeta de Por
+  Probar con las otras tiendas del perfume y su precio (sin precio, solo
+  el nombre; "(sin probador)" si corresponde). Es solo cliente: se
+  deriva de las filas ya cargadas, sin tocar la numeración de tarjetas.
 
 ---
 
