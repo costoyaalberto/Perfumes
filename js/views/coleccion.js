@@ -159,7 +159,7 @@ async function handleEditar(item) {
         </div>
         <div class="form-row">
           <label>Nota (1-7)</label>
-          <input type="number" name="nota" min="1" max="7" step="1" value="${item.nota ?? ''}" />
+          <input type="number" name="nota" min="1" max="7" step="0.5" value="${item.nota ?? ''}" />
         </div>
       </div>
       <div class="form-row">
