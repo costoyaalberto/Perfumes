@@ -98,10 +98,11 @@ create table if not exists agotados (
 );
 
 -- Snapshot de un perfume justo antes de moverlo a coleccion / lista_negra /
--- pendientes_compra, para poder deshacer el movimiento dentro de 48h.
+-- pendientes_compra, o de marcarlo sin stock / sin probador, para poder
+-- deshacer el movimiento dentro de 48h.
 create table if not exists historial_movimientos (
   id uuid primary key default gen_random_uuid(),
-  tipo text not null check (tipo in ('rechazo', 'compra', 'pendiente_compra')),
+  tipo text not null check (tipo in ('rechazo', 'compra', 'pendiente_compra', 'sin_stock_fila', 'sin_probador_fila', 'sin_stock_total', 'sin_probador_total')),
   snapshot jsonb not null,
   destino_id uuid not null,
   creado_en timestamptz not null default now(),
@@ -204,6 +205,27 @@ alter table coleccion add column if not exists repisa_id uuid references repisas
 -- Nota 1-7 que el usuario le pone a cada perfume a los pocos días de
 -- probarlo; define el orden en la repisa y refleja sus gustos.
 alter table coleccion add column if not exists nota numeric check (nota >= 1 and nota <= 7);
+
+-- "Sin stock" / "Sin probador" ahora también se registran en los movimientos
+-- recientes (para poder deshacerlos): se amplía el CHECK de historial_movimientos
+-- .tipo en una base que ya existía con los 3 tipos originales. Idempotente
+-- (borra el CHECK de "tipo" que haya y lo vuelve a crear con la lista completa).
+do $$
+declare
+  v_nombre text;
+begin
+  for v_nombre in
+    select conname from pg_constraint
+    where conrelid = 'public.historial_movimientos'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) ilike '%tipo%'
+  loop
+    execute format('alter table public.historial_movimientos drop constraint %I', v_nombre);
+  end loop;
+  alter table public.historial_movimientos add constraint historial_movimientos_tipo_check
+    check (tipo in ('rechazo', 'compra', 'pendiente_compra', 'sin_stock_fila', 'sin_probador_fila', 'sin_stock_total', 'sin_probador_total'));
+end $$;
+
 
 -- ---------------------------------------------------------------------
 -- 2. BLOQUEO DE ACCESO DIRECTO
@@ -469,43 +491,115 @@ begin
 end;
 $$;
 
--- Había stock pero no se pudo evaluar en ESTA tienda por falta de
--- probador: igual que marcar_agotado, saca el perfume de "Por Probar"
--- (todas sus tiendas) y lo guarda en pendientes_probar, pero con
--- motivo='sin_probador' — se recuerda la tienda y el precio por si
--- conviene retomarlo ahí mismo una vez que consiga probador.
-create or replace function public.marcar_sin_probador(p_token uuid, p_por_probar_tienda_id uuid)
-returns void
+-- Registra que esta tienda ya se descartó para el perfume (por nombre) y
+-- devuelve lo que había antes para esa pareja (o null), para poder dejar el
+-- historial exactamente como estaba si después se hace "Deshacer". Interna:
+-- solo la llaman otras funciones security definer.
+create or replace function public.registrar_tienda_descartada(p_nombre text, p_tienda_id uuid, p_motivo text)
+returns jsonb
 language plpgsql security definer set search_path = public
 as $$
 declare
-  v_por_probar_id uuid;
-  v_tienda_id uuid;
-  v_nombre text;
-  v_referencia text;
-  v_comentario text;
-  v_precio numeric;
+  v_anterior jsonb;
+begin
+  select jsonb_build_object('motivo', td.motivo, 'fecha', td.fecha) into v_anterior
+    from tiendas_descartadas td
+    where lower(trim(td.nombre_perfume)) = lower(trim(p_nombre)) and td.tienda_id = p_tienda_id
+    order by td.created_at desc limit 1;
+  delete from tiendas_descartadas
+    where lower(trim(nombre_perfume)) = lower(trim(p_nombre)) and tienda_id = p_tienda_id;
+  insert into tiendas_descartadas (nombre_perfume, tienda_id, motivo, fecha)
+    values (p_nombre, p_tienda_id, p_motivo, current_date);
+  return v_anterior;
+end;
+$$;
+
+-- Inversa de la anterior (para "Deshacer"): borra el descarte registrado y,
+-- si había uno antes, lo vuelve a dejar tal cual. Interna.
+create or replace function public.restaurar_tienda_descartada(p_nombre text, p_tienda_id uuid, p_anterior jsonb)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  delete from tiendas_descartadas
+    where lower(trim(nombre_perfume)) = lower(trim(p_nombre)) and tienda_id = p_tienda_id;
+  if p_anterior is not null and jsonb_typeof(p_anterior) = 'object' then
+    insert into tiendas_descartadas (nombre_perfume, tienda_id, motivo, fecha)
+      values (p_nombre, p_tienda_id, p_anterior->>'motivo', (p_anterior->>'fecha')::date);
+  end if;
+end;
+$$;
+
+-- Había stock pero no se pudo evaluar en ESTA tienda por falta de probador.
+-- Actúa solo sobre la fila de esa tienda:
+--  * si el perfume tiene otra tienda con probador en Por Probar: solo se
+--    marca esa fila como sin_probador (sigue visible con su precio; no se
+--    mueve nada ni se registra en tiendas descartadas);
+--  * si es la única tienda, o todas las demás ya estaban sin probador: el
+--    perfume sale de Por Probar y pasa a pendientes_probar (motivo
+--    'sin_probador', con la tienda y el precio de esta fila) y se registra
+--    la tienda como descartada.
+-- Ambos casos quedan en historial_movimientos para "Deshacer". Devuelve
+-- jsonb { modo: 'fila' | 'perfume', historial_id, tienda, restantes[] }.
+-- drop porque cambia el tipo de retorno (antes void).
+drop function if exists public.marcar_sin_probador(uuid, uuid);
+create or replace function public.marcar_sin_probador(p_token uuid, p_por_probar_tienda_id uuid)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_ppt por_probar_tienda;
+  v_pp por_probar;
+  v_tienda_nombre text;
+  v_restantes text[];
+  v_con_probador int;
+  v_anterior jsonb;
+  v_pend_id uuid;
+  v_hist_id uuid;
 begin
   perform check_token(p_token);
 
-  select ppt.por_probar_id, ppt.tienda_id, pp.nombre_perfume, pp.referencia, ppt.comentario, ppt.precio
-    into v_por_probar_id, v_tienda_id, v_nombre, v_referencia, v_comentario, v_precio
-  from por_probar_tienda ppt
-  join por_probar pp on pp.id = ppt.por_probar_id
-  where ppt.id = p_por_probar_tienda_id;
-
-  if v_por_probar_id is null then
+  select * into v_ppt from por_probar_tienda where id = p_por_probar_tienda_id;
+  if v_ppt.id is null then
     raise exception 'No se encontró el registro';
   end if;
+  select * into v_pp from por_probar where id = v_ppt.por_probar_id;
+  select nombre into v_tienda_nombre from tiendas where id = v_ppt.tienda_id;
 
+  select coalesce(array_agg(t.nombre order by t.nombre), '{}'::text[]),
+         count(*) filter (where o.disponibilidad = 'con_probador')
+    into v_restantes, v_con_probador
+    from por_probar_tienda o join tiendas t on t.id = o.tienda_id
+    where o.por_probar_id = v_ppt.por_probar_id and o.id <> v_ppt.id;
+
+  if v_con_probador > 0 then
+    insert into historial_movimientos (tipo, snapshot, destino_id)
+      values ('sin_probador_fila', jsonb_build_object(
+        'por_probar', jsonb_build_object('nombre_perfume', v_pp.nombre_perfume),
+        'tienda_id', v_ppt.tienda_id,
+        'tienda_nombre', v_tienda_nombre,
+        'disponibilidad_anterior', v_ppt.disponibilidad
+      ), v_ppt.id)
+      returning id into v_hist_id;
+    update por_probar_tienda set disponibilidad = 'sin_probador' where id = v_ppt.id;
+    return jsonb_build_object('modo', 'fila', 'historial_id', v_hist_id,
+                              'tienda', v_tienda_nombre, 'restantes', to_jsonb(v_restantes));
+  end if;
+
+  v_anterior := registrar_tienda_descartada(v_pp.nombre_perfume, v_ppt.tienda_id, 'sin_probador');
   insert into pendientes_probar (nombre_perfume, referencia, comentario, tienda_agotado_id, fecha, motivo, precio)
-    values (v_nombre, v_referencia, v_comentario, v_tienda_id, current_date, 'sin_probador', v_precio);
-
-  delete from tiendas_descartadas where lower(trim(nombre_perfume)) = lower(trim(v_nombre)) and tienda_id = v_tienda_id;
-  insert into tiendas_descartadas (nombre_perfume, tienda_id, motivo, fecha)
-    values (v_nombre, v_tienda_id, 'sin_probador', current_date);
-
-  delete from por_probar where id = v_por_probar_id;
+    values (v_pp.nombre_perfume, v_pp.referencia, v_ppt.comentario, v_ppt.tienda_id, current_date, 'sin_probador', v_ppt.precio)
+    returning id into v_pend_id;
+  insert into historial_movimientos (tipo, snapshot, destino_id)
+    values ('sin_probador_total',
+            armar_snapshot_por_probar(v_ppt.por_probar_id)
+              || jsonb_build_object('tienda_id', v_ppt.tienda_id, 'tienda_nombre', v_tienda_nombre,
+                                    'descartada_anterior', v_anterior),
+            v_pend_id)
+    returning id into v_hist_id;
+  delete from por_probar where id = v_ppt.por_probar_id;
+  return jsonb_build_object('modo', 'perfume', 'historial_id', v_hist_id,
+                            'tienda', v_tienda_nombre, 'restantes', '[]'::jsonb);
 end;
 $$;
 
@@ -646,6 +740,8 @@ declare
   v_snapshot jsonb;
   v_tienda jsonb;
   v_new_id uuid;
+  v_pp_id uuid;
+  v_fila jsonb;
 begin
   perform check_token(p_token);
 
@@ -662,48 +758,123 @@ begin
 
   v_snapshot := v_hist.snapshot;
 
-  insert into por_probar (nombre_perfume, referencia, destacado, prioridad)
-    values (
-      v_snapshot->'por_probar'->>'nombre_perfume',
-      nullif(v_snapshot->'por_probar'->>'referencia', ''),
-      coalesce((v_snapshot->'por_probar'->>'destacado')::boolean, false),
-      nullif(v_snapshot->'por_probar'->>'prioridad', '')::numeric
-    )
-    returning id into v_new_id;
+  if v_hist.tipo = 'sin_probador_fila' then
+    -- Solo se había cambiado la disponibilidad de una fila: se deja como estaba.
+    -- Si el perfume se recreó mientras tanto (p. ej. al deshacer un movimiento
+    -- posterior), la fila ya no tiene el mismo id: se la busca por nombre + tienda.
+    update por_probar_tienda
+      set disponibilidad = coalesce(nullif(v_snapshot->>'disponibilidad_anterior', ''), 'con_probador')
+      where id = v_hist.destino_id;
+    if not found then
+      update por_probar_tienda ppt
+        set disponibilidad = coalesce(nullif(v_snapshot->>'disponibilidad_anterior', ''), 'con_probador')
+        from por_probar pp
+        where pp.id = ppt.por_probar_id
+          and lower(trim(pp.nombre_perfume)) = lower(trim(v_snapshot->'por_probar'->>'nombre_perfume'))
+          and ppt.tienda_id = (v_snapshot->>'tienda_id')::uuid;
+      if not found then
+        raise exception 'Ese perfume ya no está listado en esa tienda, no se puede deshacer';
+      end if;
+    end if;
 
-  for v_tienda in select * from jsonb_array_elements(v_snapshot->'tiendas') loop
+  elsif v_hist.tipo = 'sin_stock_fila' then
+    -- Se había borrado solo la fila de una tienda: se vuelve a poner, con su
+    -- precio y comentario, en el perfume que sigue en Por Probar (o, si ese
+    -- perfume ya salió de Por Probar, se recrea).
+    v_fila := v_snapshot->'fila';
+    select id into v_pp_id from por_probar where id = v_hist.destino_id;
+    if v_pp_id is null then
+      -- puede haberse recreado con otro id (al deshacer un movimiento posterior)
+      select id into v_pp_id from por_probar
+        where lower(trim(nombre_perfume)) = lower(trim(v_snapshot->'por_probar'->>'nombre_perfume'))
+        order by created_at limit 1;
+    end if;
+    if v_pp_id is null then
+      insert into por_probar (nombre_perfume, referencia, destacado, prioridad)
+        values (
+          v_snapshot->'por_probar'->>'nombre_perfume',
+          nullif(v_snapshot->'por_probar'->>'referencia', ''),
+          coalesce((v_snapshot->'por_probar'->>'destacado')::boolean, false),
+          nullif(v_snapshot->'por_probar'->>'prioridad', '')::numeric
+        )
+        returning id into v_pp_id;
+    end if;
+    if exists (select 1 from por_probar_tienda
+               where por_probar_id = v_pp_id and tienda_id = (v_fila->>'tienda_id')::uuid) then
+      raise exception 'Ese perfume ya volvió a estar listado en esa tienda, no se puede deshacer';
+    end if;
     insert into por_probar_tienda (por_probar_id, tienda_id, precio, comentario, disponibilidad, modalidad, es_tester)
       values (
-        v_new_id,
-        (v_tienda->>'tienda_id')::uuid,
-        nullif(v_tienda->>'precio', '')::numeric,
-        nullif(v_tienda->>'comentario', ''),
-        coalesce(nullif(v_tienda->>'disponibilidad', ''), 'con_probador'),
-        coalesce(nullif(v_tienda->>'modalidad', ''), 'comprar_aqui'),
-        coalesce((v_tienda->>'es_tester')::boolean, false)
+        v_pp_id,
+        (v_fila->>'tienda_id')::uuid,
+        nullif(v_fila->>'precio', '')::numeric,
+        nullif(v_fila->>'comentario', ''),
+        coalesce(nullif(v_fila->>'disponibilidad', ''), 'con_probador'),
+        coalesce(nullif(v_fila->>'modalidad', ''), 'comprar_aqui'),
+        coalesce((v_fila->>'es_tester')::boolean, false)
       );
-  end loop;
+    perform restaurar_tienda_descartada(
+      v_snapshot->'por_probar'->>'nombre_perfume', (v_fila->>'tienda_id')::uuid, v_snapshot->'descartada_anterior');
 
-  if v_hist.tipo = 'rechazo' then
-    delete from lista_negra where id = v_hist.destino_id;
-  elsif v_hist.tipo = 'compra' then
-    delete from coleccion where id = v_hist.destino_id;
-  elsif v_hist.tipo = 'pendiente_compra' then
-    delete from pendientes_compra where id = v_hist.destino_id;
+  else
+    -- El perfume completo salió de Por Probar (Colección, Lista Negra,
+    -- Pendientes de Compra, Sin Stock o Sin Probador): se recrea con todas sus
+    -- tiendas y se borra lo que se había creado en el destino.
+    if v_hist.tipo in ('sin_stock_total', 'sin_probador_total')
+       and not exists (select 1 from pendientes_probar where id = v_hist.destino_id) then
+      raise exception 'Ese perfume ya salió de esa sección, no se puede deshacer';
+    end if;
+
+    insert into por_probar (nombre_perfume, referencia, destacado, prioridad)
+      values (
+        v_snapshot->'por_probar'->>'nombre_perfume',
+        nullif(v_snapshot->'por_probar'->>'referencia', ''),
+        coalesce((v_snapshot->'por_probar'->>'destacado')::boolean, false),
+        nullif(v_snapshot->'por_probar'->>'prioridad', '')::numeric
+      )
+      returning id into v_new_id;
+
+    for v_tienda in select * from jsonb_array_elements(v_snapshot->'tiendas') loop
+      insert into por_probar_tienda (por_probar_id, tienda_id, precio, comentario, disponibilidad, modalidad, es_tester)
+        values (
+          v_new_id,
+          (v_tienda->>'tienda_id')::uuid,
+          nullif(v_tienda->>'precio', '')::numeric,
+          nullif(v_tienda->>'comentario', ''),
+          coalesce(nullif(v_tienda->>'disponibilidad', ''), 'con_probador'),
+          coalesce(nullif(v_tienda->>'modalidad', ''), 'comprar_aqui'),
+          coalesce((v_tienda->>'es_tester')::boolean, false)
+        );
+    end loop;
+
+    if v_hist.tipo = 'rechazo' then
+      delete from lista_negra where id = v_hist.destino_id;
+    elsif v_hist.tipo = 'compra' then
+      delete from coleccion where id = v_hist.destino_id;
+    elsif v_hist.tipo = 'pendiente_compra' then
+      delete from pendientes_compra where id = v_hist.destino_id;
+    elsif v_hist.tipo in ('sin_stock_total', 'sin_probador_total') then
+      delete from pendientes_probar where id = v_hist.destino_id;
+      perform restaurar_tienda_descartada(
+        v_snapshot->'por_probar'->>'nombre_perfume', (v_snapshot->>'tienda_id')::uuid, v_snapshot->'descartada_anterior');
+    end if;
   end if;
 
   update historial_movimientos set revertido = true where id = p_historial_id;
 end;
 $$;
 
+-- drop porque cambia la forma de la tabla retornada (se agregó "tienda_nombre",
+-- para distinguir en la lista de qué tienda se trató "Sin stock"/"Sin probador")
+drop function if exists public.listar_movimientos_recientes(uuid);
 create or replace function public.listar_movimientos_recientes(p_token uuid)
-returns table (id uuid, tipo text, nombre_perfume text, creado_en timestamptz)
+returns table (id uuid, tipo text, nombre_perfume text, creado_en timestamptz, tienda_nombre text)
 language plpgsql security definer set search_path = public
 as $$
 begin
   perform check_token(p_token);
   return query
-    select hm.id, hm.tipo, hm.snapshot->'por_probar'->>'nombre_perfume', hm.creado_en
+    select hm.id, hm.tipo, hm.snapshot->'por_probar'->>'nombre_perfume', hm.creado_en, hm.snapshot->>'tienda_nombre'
     from historial_movimientos hm
     where hm.revertido = false
       and hm.creado_en > now() - interval '48 hours'
@@ -783,38 +954,76 @@ $$;
 -- Sin stock en ninguna tienda por ahora: saca el perfume de TODAS las
 -- tiendas donde estaba listado y lo guarda en pendientes_probar para
 -- revisar más adelante si volvió a aparecer.
+-- "Sin stock" en ESTA tienda. Actúa solo sobre la fila de esa tienda:
+--  * si el perfume está en otras tiendas de Por Probar: se borra solo esa
+--    fila y la tienda queda registrada como descartada (sin stock); el
+--    perfume sigue en las otras con su precio y su comentario;
+--  * si era la única tienda: el perfume sale de Por Probar y pasa a
+--    pendientes_probar (con su precio, comentario y referencia; el historial
+--    de tiendas descartadas ya está asociado al nombre).
+-- Ambos casos quedan en historial_movimientos para "Deshacer". Devuelve
+-- jsonb { modo: 'fila' | 'perfume', historial_id, tienda, restantes[] }.
+-- drop porque cambia el tipo de retorno (antes void).
+drop function if exists public.marcar_agotado(uuid, uuid);
 create or replace function public.marcar_agotado(p_token uuid, p_por_probar_tienda_id uuid)
-returns void
+returns jsonb
 language plpgsql security definer set search_path = public
 as $$
 declare
-  v_por_probar_id uuid;
-  v_tienda_id uuid;
-  v_nombre text;
-  v_referencia text;
-  v_comentario text;
-  v_precio numeric;
+  v_ppt por_probar_tienda;
+  v_pp por_probar;
+  v_tienda_nombre text;
+  v_restantes text[];
+  v_anterior jsonb;
+  v_pend_id uuid;
+  v_hist_id uuid;
 begin
   perform check_token(p_token);
 
-  select ppt.por_probar_id, ppt.tienda_id, pp.nombre_perfume, pp.referencia, ppt.comentario, ppt.precio
-    into v_por_probar_id, v_tienda_id, v_nombre, v_referencia, v_comentario, v_precio
-  from por_probar_tienda ppt
-  join por_probar pp on pp.id = ppt.por_probar_id
-  where ppt.id = p_por_probar_tienda_id;
-
-  if v_por_probar_id is null then
+  select * into v_ppt from por_probar_tienda where id = p_por_probar_tienda_id;
+  if v_ppt.id is null then
     raise exception 'No se encontró el registro';
   end if;
+  select * into v_pp from por_probar where id = v_ppt.por_probar_id;
+  select nombre into v_tienda_nombre from tiendas where id = v_ppt.tienda_id;
 
+  select coalesce(array_agg(t.nombre order by t.nombre), '{}'::text[])
+    into v_restantes
+    from por_probar_tienda o join tiendas t on t.id = o.tienda_id
+    where o.por_probar_id = v_ppt.por_probar_id and o.id <> v_ppt.id;
+
+  if cardinality(v_restantes) > 0 then
+    v_anterior := registrar_tienda_descartada(v_pp.nombre_perfume, v_ppt.tienda_id, 'sin_stock');
+    insert into historial_movimientos (tipo, snapshot, destino_id)
+      values ('sin_stock_fila', jsonb_build_object(
+        'por_probar', jsonb_build_object('nombre_perfume', v_pp.nombre_perfume, 'referencia', v_pp.referencia,
+                                         'destacado', v_pp.destacado, 'prioridad', v_pp.prioridad),
+        'fila', jsonb_build_object('tienda_id', v_ppt.tienda_id, 'precio', v_ppt.precio, 'comentario', v_ppt.comentario,
+                                   'disponibilidad', v_ppt.disponibilidad, 'modalidad', v_ppt.modalidad,
+                                   'es_tester', v_ppt.es_tester),
+        'tienda_nombre', v_tienda_nombre,
+        'descartada_anterior', v_anterior
+      ), v_ppt.por_probar_id)
+      returning id into v_hist_id;
+    delete from por_probar_tienda where id = v_ppt.id;
+    return jsonb_build_object('modo', 'fila', 'historial_id', v_hist_id,
+                              'tienda', v_tienda_nombre, 'restantes', to_jsonb(v_restantes));
+  end if;
+
+  v_anterior := registrar_tienda_descartada(v_pp.nombre_perfume, v_ppt.tienda_id, 'sin_stock');
   insert into pendientes_probar (nombre_perfume, referencia, comentario, tienda_agotado_id, fecha, precio)
-    values (v_nombre, v_referencia, v_comentario, v_tienda_id, current_date, v_precio);
-
-  delete from tiendas_descartadas where lower(trim(nombre_perfume)) = lower(trim(v_nombre)) and tienda_id = v_tienda_id;
-  insert into tiendas_descartadas (nombre_perfume, tienda_id, motivo, fecha)
-    values (v_nombre, v_tienda_id, 'sin_stock', current_date);
-
-  delete from por_probar where id = v_por_probar_id;
+    values (v_pp.nombre_perfume, v_pp.referencia, v_ppt.comentario, v_ppt.tienda_id, current_date, v_ppt.precio)
+    returning id into v_pend_id;
+  insert into historial_movimientos (tipo, snapshot, destino_id)
+    values ('sin_stock_total',
+            armar_snapshot_por_probar(v_ppt.por_probar_id)
+              || jsonb_build_object('tienda_id', v_ppt.tienda_id, 'tienda_nombre', v_tienda_nombre,
+                                    'descartada_anterior', v_anterior),
+            v_pend_id)
+    returning id into v_hist_id;
+  delete from por_probar where id = v_ppt.por_probar_id;
+  return jsonb_build_object('modo', 'perfume', 'historial_id', v_hist_id,
+                            'tienda', v_tienda_nombre, 'restantes', '[]'::jsonb);
 end;
 $$;
 
@@ -1614,7 +1823,8 @@ revoke all on function
   public.marcar_sin_probador, public.me_gusto, public.no_me_gusto,
   public.editar_por_probar, public.eliminar_por_probar_tienda, public.marcar_agotado,
   public.toggle_destacado, public.cambiar_tienda_por_probar, public.obtener_contadores,
-  public.armar_snapshot_por_probar, public.deshacer_movimiento, public.listar_movimientos_recientes,
+  public.armar_snapshot_por_probar, public.registrar_tienda_descartada, public.restaurar_tienda_descartada,
+  public.deshacer_movimiento, public.listar_movimientos_recientes,
   public.listar_pendientes_compra, public.ya_lo_compre,
   public.editar_pendiente_compra, public.eliminar_pendiente_compra,
   public.listar_pendientes_probar, public.volver_a_por_probar, public.eliminar_pendiente_probar,
@@ -1630,6 +1840,13 @@ revoke all on function
   public.actualizar_referencias_coleccion, public.actualizar_referencias_lista_negra,
   public.actualizar_repisas_notas_coleccion
   from public;
+
+-- Estas dos escriben en tiendas_descartadas y NO validan token (solo las
+-- llaman marcar_agotado / marcar_sin_probador / deshacer_movimiento, que sí
+-- lo validan). En Supabase "anon" suele recibir EXECUTE por defecto sobre las
+-- funciones nuevas, así que se le quita explícitamente además de a "public".
+revoke all on function public.registrar_tienda_descartada(text, uuid, text) from public, anon, authenticated;
+revoke all on function public.restaurar_tienda_descartada(text, uuid, jsonb) from public, anon, authenticated;
 
 grant execute on function public.validar_pin(text) to anon;
 grant execute on function public.token_valido(uuid) to anon;
@@ -1683,7 +1900,8 @@ grant execute on function public.actualizar_referencias_coleccion(uuid, jsonb) t
 grant execute on function public.actualizar_referencias_lista_negra(uuid, jsonb) to anon;
 grant execute on function public.actualizar_repisas_notas_coleccion(uuid, jsonb) to anon;
 
--- check_token y armar_snapshot_por_probar se llaman solo internamente
+-- check_token, armar_snapshot_por_probar, registrar_tienda_descartada y
+-- restaurar_tienda_descartada se llaman solo internamente
 -- desde otras funciones security definer; no necesitan ejecutarse desde
 -- el cliente (armar_snapshot_por_probar ni siquiera valida token, así
 -- que es importante que quede sin grant a anon).

@@ -344,4 +344,38 @@ versión lleva schema).
 
 ---
 
+## ~~29. Bug: "Sin probador" y "Sin stock" sacaban el perfume de todas las tiendas~~ — Hecho (v28)
+
+Corregido: ambos botones ahora actúan solo sobre la fila de la tienda de
+la tarjeta, y el perfume solo sale de Por Probar cuando se queda sin
+otro lugar donde estar.
+
+- *Sin stock en X*: si el perfume está en otras tiendas, se borra solo la
+  fila de X y X queda en el historial de tiendas descartadas (sin
+  stock); las otras siguen con su precio y comentario. Si X era la única,
+  pasa a la sección Sin Stock como antes (precio, comentario, referencia
+  e historial).
+- *Sin probador en X*: si hay otra tienda con probador, solo cambia el
+  estado de esa fila a "sin probador" (no se mueve nada ni se registra
+  como descartada). Si es la única, o todas las demás ya estaban sin
+  probador, pasa a la sección Sin Probador usando la tienda de la
+  tarjeta donde se pulsó.
+- *Deshacer (48 h)*: las dos acciones ahora quedan en "Movimientos
+  recientes" (antes no se podían deshacer en ningún caso), también cuando
+  solo cambia una fila; cada una se restaura exactamente (la fila con su
+  precio y comentario, o el estado anterior de disponibilidad) y el
+  historial de descartadas vuelve a como estaba. Deshacer funciona en
+  cualquier orden, aunque el perfume se haya recreado por otro Deshacer.
+  Para registrarlas hubo que ampliar el CHECK de `historial_movimientos.
+  tipo` (con 4 tipos nuevos), único cambio de schema, aprobado antes de
+  aplicarlo.
+- Los diálogos de confirmación explican qué va a pasar según el caso, y
+  el aviso posterior dice qué pasó (ej. "Quitado de Sairam. Sigue en
+  Yauras y Elite Perfumes." / "Último lugar del perfume: pasó a Sin
+  Stock") con el botón Deshacer. "Me gustó", "No me gustó", "Quitar de
+  esta tienda", "Ya volvió"/"Ya tiene probador", "Agotado en general" y
+  "Revisar de nuevo" no cambiaron.
+
+---
+
 *(Agregar más ideas acá abajo a medida que surjan, en el mismo formato.)*

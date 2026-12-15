@@ -359,16 +359,24 @@ async function handleEditar(row) {
   el.querySelector('[data-action="cancel"]').addEventListener('click', closeModal);
   el.querySelector('[data-action="cambiar-tienda"]').addEventListener('click', () => handleCambiarTienda(row));
   el.querySelector('[data-action="agotado"]').addEventListener('click', async () => {
+    const otras = otrasTiendasDe(row);
     const ok = await confirmDialog({
       title: 'Marcar sin stock',
-      message: `"${escapeHtml(row.nombre_perfume)}" se quitará de todas las tiendas donde estaba listado y pasará a "Sin Stock" para revisarlo más adelante.`,
-      confirmLabel: 'Mover a Sin Stock',
+      message: otras.length
+        ? `Se quitará "${escapeHtml(row.nombre_perfume)}" solo de ${escapeHtml(row.tienda_nombre)} y esa tienda quedará anotada como sin stock. Seguirá en ${escapeHtml(listaTiendas(otras.map((r) => r.tienda_nombre)))}.`
+        : `"${escapeHtml(row.nombre_perfume)}" solo está listado en ${escapeHtml(row.tienda_nombre)}: pasará a "Sin Stock" para revisarlo más adelante.`,
+      confirmLabel: otras.length ? 'Marcar sin stock' : 'Mover a Sin Stock',
     });
     if (!ok) return;
     try {
-      await api.marcarAgotado(row.por_probar_tienda_id);
+      const r = await api.marcarAgotado(row.por_probar_tienda_id);
       closeModal();
-      toast('Movido a Sin Stock');
+      avisarConDeshacer(
+        r.modo === 'fila'
+          ? `Quitado de ${r.tienda}. Sigue en ${listaTiendas(r.restantes)}.`
+          : 'Último lugar del perfume: pasó a Sin Stock',
+        r.historial_id,
+      );
       render();
     } catch (err) {
       toast('Error: ' + err.message, true);
@@ -459,16 +467,47 @@ async function handleCambiarTienda(row) {
   });
 }
 
+// Las otras filas (tiendas) del mismo perfume en Por Probar.
+function otrasTiendasDe(row) {
+  return rows.filter((r) => r.por_probar_id === row.por_probar_id && r.por_probar_tienda_id !== row.por_probar_tienda_id);
+}
+
+// ['A'] -> 'A'; ['A', 'B'] -> 'A y B'; ['A', 'B', 'C'] -> 'A, B y C'
+function listaTiendas(nombres) {
+  if (nombres.length <= 1) return nombres.join('');
+  return `${nombres.slice(0, -1).join(', ')} y ${nombres[nombres.length - 1]}`;
+}
+
+// Solo actúa sobre esta tienda: si el perfume tiene otra tienda con probador,
+// únicamente cambia el estado de esta fila; si no (es la única, o las demás
+// ya estaban sin probador), el perfume pasa a la sección "Sin Probador".
 async function handleSinProbador(row) {
+  const otras = otrasTiendasDe(row);
+  const hayOtraConProbador = otras.some((r) => r.disponibilidad === 'con_probador');
+  const nombre = escapeHtml(row.nombre_perfume);
+  const tienda = escapeHtml(row.tienda_nombre);
+  let message;
+  if (hayOtraConProbador) {
+    message = `Se marcará sin probador solo en ${tienda}: "${nombre}" sigue visible ahí con su precio y las otras tiendas no cambian.`;
+  } else if (otras.length) {
+    message = `Las otras tiendas de "${nombre}" ya estaban sin probador, así que este es su último lugar: pasará a "Sin Probador" para buscarlo en otra tienda.`;
+  } else {
+    message = `"${nombre}" solo está listado en ${tienda}: pasará a "Sin Probador" para buscarlo en otra tienda (vuelve a Por Probar apenas consiga probador).`;
+  }
   const ok = await confirmDialog({
     title: 'Marcar sin probador',
-    message: `"${escapeHtml(row.nombre_perfume)}" se quitará de todas las tiendas donde estaba listado y pasará a "Sin Probador" para buscarlo en otra tienda (vuelve a Por Probar apenas consiga probador).`,
-    confirmLabel: 'Mover a Sin Probador',
+    message,
+    confirmLabel: hayOtraConProbador ? 'Marcar sin probador' : 'Mover a Sin Probador',
   });
   if (!ok) return;
   try {
-    await api.marcarSinProbador(row.por_probar_tienda_id);
-    toast('Movido a Sin Probador');
+    const r = await api.marcarSinProbador(row.por_probar_tienda_id);
+    avisarConDeshacer(
+      r.modo === 'fila'
+        ? `Sin probador en ${r.tienda}. Las otras tiendas no cambian.`
+        : 'Último lugar del perfume: pasó a Sin Probador',
+      r.historial_id,
+    );
     render();
   } catch (err) {
     toast('Error: ' + err.message, true);

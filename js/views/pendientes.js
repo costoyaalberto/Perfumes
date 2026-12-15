@@ -132,12 +132,21 @@ function exportarListadoNombres(lista, titulo) {
   });
 }
 
+function textoMovimiento(m) {
+  const tienda = escapeHtml(m.tienda_nombre || '—');
+  if (m.tipo === 'sin_stock_fila') return `Sin stock en ${tienda} (quitado de esa tienda)`;
+  if (m.tipo === 'sin_probador_fila') return `Sin probador en ${tienda}`;
+  if (m.tipo === 'sin_stock_total') return `Movido a Sin Stock (último lugar: ${tienda})`;
+  if (m.tipo === 'sin_probador_total') return `Movido a Sin Probador (último lugar: ${tienda})`;
+  return `Movido a ${escapeHtml(TIPO_LABEL[m.tipo] || m.tipo)}`;
+}
+
 function movimientoHtml(m) {
   return `
     <div class="movimiento-row" data-id-movimiento="${m.id}">
       <div class="movimiento-info">
         <span class="movimiento-nombre">${escapeHtml(m.nombre_perfume || '—')}</span>
-        <span class="movimiento-meta">Movido a ${escapeHtml(TIPO_LABEL[m.tipo] || m.tipo)} · ${formatFecha(m.creado_en)}</span>
+        <span class="movimiento-meta">${textoMovimiento(m)} · ${formatFecha(m.creado_en)}</span>
       </div>
       <button class="btn btn-outline btn-sm" data-action="deshacer-movimiento">Deshacer</button>
     </div>
