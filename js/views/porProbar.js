@@ -12,6 +12,7 @@ const btnColapsarTodo = document.getElementById('btn-colapsar-todo');
 
 let rows = [];
 let pendientesCompra = [];
+let ordenTiendas = new Map(); // nombre de tienda -> posición en el catálogo (orden fijo de los grupos)
 const collapsedTiendas = new Set();
 let tiendasVisibles = new Set();
 let searchQuery = '';
@@ -74,13 +75,15 @@ export function resetNumeracion() {
 
 export async function render() {
   content.innerHTML = '<p class="empty-state">Cargando…</p>';
-  const [rowsResult, contadores, pendientesResult] = await Promise.all([
+  const [rowsResult, contadores, pendientesResult, tiendasCatalogo] = await Promise.all([
     api.listarPorProbar(),
     api.obtenerContadores(),
     api.listarPendientes(),
+    getTiendas(),
   ]);
   rows = rowsResult;
   pendientesCompra = pendientesResult;
+  ordenTiendas = new Map(tiendasCatalogo.map((t, i) => [t.nombre, i]));
   asignarNumeros();
   actualizarContadores(contadores);
   draw();
@@ -139,12 +142,18 @@ function draw() {
     return;
   }
 
-  const html = [...grupos.entries()].map(([tienda, { probar, pendientes }]) => {
+  // Las tiendas siempre van en el mismo orden (el del catálogo, igual que
+  // listar_por_probar), sin importar qué tipo de tarjeta tengan: una tienda
+  // con solo pendientes de compra ocupa su lugar normal, no el final.
+  const gruposOrdenados = [...grupos.entries()].sort(([a], [b]) =>
+    (ordenTiendas.get(a) ?? Infinity) - (ordenTiendas.get(b) ?? Infinity) || a.localeCompare(b, 'es'));
+
+  const html = gruposOrdenados.map(([tienda, { probar, pendientes }]) => {
     const collapsed = collapsedTiendas.has(tienda);
     return `
     <div class="store-group ${collapsed ? 'collapsed' : ''}" data-tienda="${escapeHtml(tienda)}">
       <h3>
-        <span>${escapeHtml(tienda)} <span style="font-weight:400;color:var(--muted);font-size:0.85rem;">(${probar.length})</span></span>
+        <span>${escapeHtml(tienda)} <span style="font-weight:400;color:var(--muted);font-size:0.85rem;">(${probar.length + pendientes.length})</span></span>
         <span class="chevron">▾</span>
       </h3>
       <div class="store-cards">${pendientes.map(cardHtmlPendienteCompra).join('')}${probar.map(cardHtml).join('')}</div>
