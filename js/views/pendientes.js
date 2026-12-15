@@ -138,6 +138,7 @@ function textoMovimiento(m) {
   if (m.tipo === 'sin_probador_fila') return `Sin probador en ${tienda}`;
   if (m.tipo === 'sin_stock_total') return `Movido a Sin Stock (último lugar: ${tienda})`;
   if (m.tipo === 'sin_probador_total') return `Movido a Sin Probador (último lugar: ${tienda})`;
+  if (m.tipo === 'pendiente_a_coleccion') return 'Compra registrada en Colección';
   return `Movido a ${escapeHtml(TIPO_LABEL[m.tipo] || m.tipo)}`;
 }
 

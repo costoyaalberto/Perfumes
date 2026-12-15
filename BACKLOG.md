@@ -409,4 +409,35 @@ y la numeración fija no cambiaron.
 
 ---
 
+## ~~31. "Ya lo compré" no avisaba ni se podía deshacer bien~~ — Hecho (v30)
+
+La causa real: "Ya lo compré" nunca registraba la compra como movimiento. El
+movimiento que aparecía en "Movimientos recientes" era el "Me gustó" anterior,
+y deshacerlo recreaba el perfume en Por Probar dejándolo también en
+Colección. Ahora "Ya lo compré" registra la compra (tipo nuevo
+`pendiente_a_coleccion`, distinto de `compra`, que es Por Probar → Colección),
+muestra el aviso "Compra registrada en Colección" con botón Deshacer (desde la
+pestaña Pendientes y desde la tarjeta azul en Por Probar), y Deshacer restaura
+el Pendiente de Compra exactamente como estaba (mismo registro, precio
+registrado y precios por tienda incluidos), borra la fila de Colección y no
+crea nada en Por Probar. Si se intenta deshacer el "Me gustó" original estando
+ya comprado, se avisa que primero hay que deshacer la compra. Los movimientos
+hechos antes de este arreglo no dan error y se comportan como antes (los
+"Me gustó" viejos ya comprados siguen recreando el perfume en Por Probar y
+dejando la fila en Colección; queda pendiente decidir si se ocultan). Requirió
+ampliar el CHECK de `historial_movimientos.tipo`.
+
+---
+
+## 32. Seguridad: funciones sin validación de token — Parcial (v30)
+
+Hecho: `armar_snapshot_por_probar` (no validaba token, la usan solo otras
+funciones internas) ya no es accesible con la clave pública. Auditoría del
+resto: de 55 funciones, 49 validan token. Siguen sin validarlo y accesibles
+`validar_pin` (login; sin límite de intentos con PIN de 4 dígitos: pendiente
+decidir protección), y `token_valido` / `check_token` (internas, el frontend
+no las usa; riesgo bajo, se pueden revocar cuando se decida).
+
+---
+
 *(Agregar más ideas acá abajo a medida que surjan, en el mismo formato.)*

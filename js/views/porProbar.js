@@ -609,7 +609,9 @@ async function handleMeGusto(row) {
   }
 }
 
-function avisarConDeshacer(mensaje, historialId) {
+// alDeshacer: qué vista refrescar al deshacer (por defecto Por Probar; "Ya lo
+// compré" también se lanza desde la pestaña Pendientes y pasa la suya).
+function avisarConDeshacer(mensaje, historialId, alDeshacer = render) {
   if (!historialId) {
     toast(mensaje);
     return;
@@ -618,7 +620,7 @@ function avisarConDeshacer(mensaje, historialId) {
     try {
       await api.deshacerMovimiento(historialId);
       toast('Movimiento deshecho');
-      render();
+      alDeshacer();
     } catch (err) {
       toast('Error: ' + err.message, true);
     }
@@ -976,14 +978,14 @@ export async function handleYaLoCompre(item, onDone) {
     ev.preventDefault();
     const fd = new FormData(ev.target);
     try {
-      await api.yaLoCompre({
+      const historialId = await api.yaLoCompre({
         p_pendiente_id: item.id,
         p_tienda_compra_id: fd.get('tienda_id') || null,
         p_canal_compra: fd.get('canal_compra') || null,
         p_precio: Number(fd.get('precio')),
       });
       closeModal();
-      toast('Movido a Colección 🎉');
+      avisarConDeshacer('Compra registrada en Colección', historialId, onDone);
       onDone();
     } catch (err) {
       toast('Error: ' + err.message, true);

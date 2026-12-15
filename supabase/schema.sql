@@ -102,7 +102,7 @@ create table if not exists agotados (
 -- deshacer el movimiento dentro de 48h.
 create table if not exists historial_movimientos (
   id uuid primary key default gen_random_uuid(),
-  tipo text not null check (tipo in ('rechazo', 'compra', 'pendiente_compra', 'sin_stock_fila', 'sin_probador_fila', 'sin_stock_total', 'sin_probador_total')),
+  tipo text not null check (tipo in ('rechazo', 'compra', 'pendiente_compra', 'pendiente_a_coleccion', 'sin_stock_fila', 'sin_probador_fila', 'sin_stock_total', 'sin_probador_total')),
   snapshot jsonb not null,
   destino_id uuid not null,
   creado_en timestamptz not null default now(),
@@ -215,10 +215,11 @@ alter table coleccion add column if not exists repisa_id uuid references repisas
 -- probarlo; define el orden en la repisa y refleja sus gustos.
 alter table coleccion add column if not exists nota numeric check (nota >= 1 and nota <= 7);
 
--- "Sin stock" / "Sin probador" ahora también se registran en los movimientos
--- recientes (para poder deshacerlos): se amplía el CHECK de historial_movimientos
--- .tipo en una base que ya existía con los 3 tipos originales. Idempotente
--- (borra el CHECK de "tipo" que haya y lo vuelve a crear con la lista completa).
+-- "Sin stock" / "Sin probador" y "Ya lo compré" (tipo 'pendiente_a_coleccion':
+-- Pendiente de Compra -> Colección, distinto de 'compra': Por Probar -> Colección)
+-- se registran en los movimientos recientes para poder deshacerlos: se amplía el
+-- CHECK de historial_movimientos.tipo en una base que ya existía con menos tipos.
+-- Idempotente (borra el CHECK de "tipo" que haya y lo vuelve a crear con la lista completa).
 do $$
 declare
   v_nombre text;
@@ -232,7 +233,7 @@ begin
     execute format('alter table public.historial_movimientos drop constraint %I', v_nombre);
   end loop;
   alter table public.historial_movimientos add constraint historial_movimientos_tipo_check
-    check (tipo in ('rechazo', 'compra', 'pendiente_compra', 'sin_stock_fila', 'sin_probador_fila', 'sin_stock_total', 'sin_probador_total'));
+    check (tipo in ('rechazo', 'compra', 'pendiente_compra', 'pendiente_a_coleccion', 'sin_stock_fila', 'sin_probador_fila', 'sin_stock_total', 'sin_probador_total'));
 end $$;
 
 
@@ -800,6 +801,20 @@ begin
       end if;
     end if;
 
+  elsif v_hist.tipo = 'pendiente_a_coleccion' then
+    -- "Ya lo compré": se borra la fila de Colección creada y se restaura el
+    -- Pendiente de Compra tal cual estaba (mismo id, precio registrado, etc.).
+    -- No se crea nada en Por Probar.
+    if not exists (select 1 from coleccion where id = v_hist.destino_id) then
+      raise exception 'Esa compra ya no está en Colección, no se puede deshacer';
+    end if;
+    if exists (select 1 from pendientes_compra where id = (v_snapshot->'pendiente'->>'id')::uuid) then
+      raise exception 'Ese pendiente de compra ya existe, no se puede deshacer';
+    end if;
+    delete from coleccion where id = v_hist.destino_id;
+    insert into pendientes_compra
+      select * from jsonb_populate_record(null::pendientes_compra, v_snapshot->'pendiente');
+
   elsif v_hist.tipo = 'sin_stock_fila' then
     -- Se había borrado solo la fila de una tienda: se vuelve a poner, con su
     -- precio y comentario, en el perfume que sigue en Por Probar (o, si ese
@@ -840,6 +855,17 @@ begin
       v_snapshot->'por_probar'->>'nombre_perfume', (v_fila->>'tienda_id')::uuid, v_snapshot->'descartada_anterior');
 
   else
+    -- Si este "Me gustó" dejó el perfume en Pendientes de Compra y después se
+    -- registró "Ya lo compré", primero hay que deshacer la compra: si no, se
+    -- recrearía el perfume en Por Probar dejándolo también en Colección.
+    if v_hist.tipo = 'pendiente_compra'
+       and not exists (select 1 from pendientes_compra where id = v_hist.destino_id)
+       and exists (select 1 from historial_movimientos h2
+                   where h2.tipo = 'pendiente_a_coleccion' and not h2.revertido
+                     and h2.snapshot->'pendiente'->>'id' = v_hist.destino_id::text) then
+      raise exception 'Este perfume ya se compró: primero deshaz "Ya lo compré"';
+    end if;
+
     -- El perfume completo salió de Por Probar (Colección, Lista Negra,
     -- Pendientes de Compra, Sin Stock o Sin Probador): se recrea con todas sus
     -- tiendas y se borra lo que se había creado en el destino.
@@ -1122,14 +1148,20 @@ begin
 end;
 $$;
 
+-- Registra el movimiento (tipo 'pendiente_a_coleccion') con el pendiente completo
+-- en el snapshot, para que "Deshacer" lo restaure exactamente; devuelve el id del
+-- movimiento. drop porque cambia el tipo de retorno (antes void).
+drop function if exists public.ya_lo_compre(uuid, uuid, uuid, text, numeric);
 create or replace function public.ya_lo_compre(
   p_token uuid, p_pendiente_id uuid, p_tienda_compra_id uuid, p_canal_compra text, p_precio numeric
 )
-returns void
+returns uuid
 language plpgsql security definer set search_path = public
 as $$
 declare
   v_row pendientes_compra;
+  v_coleccion_id uuid;
+  v_historial_id uuid;
 begin
   perform check_token(p_token);
   select * into v_row from pendientes_compra where id = p_pendiente_id;
@@ -1139,9 +1171,18 @@ begin
 
   insert into coleccion (nombre_perfume, referencia, comentario, tienda_compra_id, canal_compra, precio, fecha_compra)
     values (v_row.nombre_perfume, v_row.referencia, v_row.comentario,
-            p_tienda_compra_id, nullif(trim(p_canal_compra), ''), p_precio, current_date);
+            p_tienda_compra_id, nullif(trim(p_canal_compra), ''), p_precio, current_date)
+    returning id into v_coleccion_id;
+
+  insert into historial_movimientos (tipo, snapshot, destino_id)
+    values ('pendiente_a_coleccion',
+            jsonb_build_object('por_probar', jsonb_build_object('nombre_perfume', v_row.nombre_perfume),
+                               'pendiente', to_jsonb(v_row)),
+            v_coleccion_id)
+    returning id into v_historial_id;
 
   delete from pendientes_compra where id = p_pendiente_id;
+  return v_historial_id;
 end;
 $$;
 
@@ -1872,10 +1913,11 @@ revoke all on function
   public.actualizar_repisas_notas_coleccion
   from public;
 
--- Estas dos escriben en tiendas_descartadas y NO validan token (solo las
--- llaman marcar_agotado / marcar_sin_probador / deshacer_movimiento, que sí
--- lo validan). En Supabase "anon" suele recibir EXECUTE por defecto sobre las
+-- Estas funciones NO validan token y solo las llaman otras funciones security
+-- definer que sí lo validan (me_gusto / no_me_gusto / marcar_* / deshacer_movimiento):
+-- armar_snapshot_por_probar (lee) y las dos de tiendas_descartadas (escriben). En Supabase "anon" suele recibir EXECUTE por defecto sobre las
 -- funciones nuevas, así que se le quita explícitamente además de a "public".
+revoke all on function public.armar_snapshot_por_probar(uuid) from public, anon, authenticated;
 revoke all on function public.registrar_tienda_descartada(text, uuid, text) from public, anon, authenticated;
 revoke all on function public.restaurar_tienda_descartada(text, uuid, jsonb) from public, anon, authenticated;
 
