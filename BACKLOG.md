@@ -378,4 +378,35 @@ otro lugar donde estar.
 
 ---
 
+## ~~30. Precio registrado en Pendientes de Compra + orden fijo de tiendas en Por Probar~~ — Hecho (v29)
+
+**Punto 1 — el precio ya no desaparece al pasar a Pendientes de Compra.**
+Dos columnas nuevas nullable en `pendientes_compra` (SQL aprobado antes de
+aplicarlo): `precios_tiendas` (jsonb con `{tienda_id, tienda, precio}` de
+cada tienda que tenía precio) y `precio_registrado` (editable).
+`me_gusto` (modalidad "solo probar") conserva los precios por tienda y, si
+ya se eligió dónde comprarlo y ahí tenía precio, parte con ese como precio
+registrado. La tarjeta (pestaña Pendientes y tarjeta azul dentro de la
+tienda en Por Probar) muestra "Precio registrado $X" y, debajo en texto
+secundario, "Precios por tienda: …" (si hay más de una tienda, o una sola
+sin precio registrado). El formulario de edición tiene el campo "Precio
+registrado": al elegir una tienda del catálogo se precarga con el precio
+que el perfume tenía ahí (vacío si no tenía; "Otro / online" no pisa lo
+escrito), y se puede corregir. "Ya lo compré" precarga el precio de compra
+con el registrado. "Deshacer" no necesitó cambios (el snapshot ya guarda los
+precios y los campos nuevos viven en la fila que se borra); se probó con un
+movimiento anterior al cambio. Los pendientes que ya existían quedan con los
+campos vacíos, sin proceso de recuperación. `editar_pendiente_compra` recibe
+`p_actualizar_precio` (por defecto false) para que una app anterior en caché
+no borre el precio al editar otras cosas.
+
+**Punto 2 — las tiendas mantienen su lugar.** Los grupos de Por Probar se
+ordenan siempre por el orden del catálogo de tiendas (el mismo de
+`listar_por_probar`), así una tienda con solo "por comprar" ya no cae al
+final; el conteo junto al nombre suma ambos tipos de tarjeta; una tienda
+sin tarjetas, o que queda vacía por un filtro, se oculta. Contraer/expandir
+y la numeración fija no cambiaron.
+
+---
+
 *(Agregar más ideas acá abajo a medida que surjan, en el mismo formato.)*

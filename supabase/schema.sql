@@ -166,6 +166,15 @@ alter table por_probar_tienda add column if not exists es_tester boolean not nul
 -- que el recordatorio siga vigente hasta el momento real de la compra.
 alter table pendientes_compra add column if not exists es_tester boolean not null default false;
 
+-- Precio que el perfume tenía en Por Probar, para no perderlo cuando pasa a
+-- Pendientes de Compra (modalidad "solo probar"): precios_tiendas guarda una
+-- referencia por tienda ([{tienda_id, tienda, precio}], solo las tiendas que
+-- tenían precio) y precio_registrado es el "precio esperado" editable (por
+-- defecto el de la tienda donde piensa comprarlo, si ya la eligió y tenía
+-- precio ahí). Ambas nullable: los pendientes que ya existían quedan vacíos.
+alter table pendientes_compra add column if not exists precio_registrado numeric;
+alter table pendientes_compra add column if not exists precios_tiendas jsonb;
+
 -- Distingue por qué un perfume salió de "Por Probar" hacia pendientes_probar:
 -- 'sin_stock' (no había en esa tienda) o 'sin_probador' (había stock pero
 -- no se pudo evaluar ahí). Las filas existentes quedan como 'sin_stock',
@@ -649,6 +658,8 @@ declare
   v_destino_id uuid;
   v_historial_id uuid;
   v_snapshot jsonb;
+  v_precios jsonb;
+  v_precio_registrado numeric;
 begin
   perform check_token(p_token);
 
@@ -671,8 +682,20 @@ begin
     insert into historial_movimientos (tipo, snapshot, destino_id)
       values ('compra', v_snapshot, v_destino_id) returning id into v_historial_id;
   else
-    insert into pendientes_compra (nombre_perfume, referencia, comentario, tienda_probada_id, fecha_prueba, donde_comprar, donde_comprar_tienda_id, es_tester)
-      values (v_nombre, v_referencia, v_comentario, v_tienda_id, current_date, nullif(trim(coalesce(p_donde_comprar, '')), ''), p_donde_comprar_tienda_id, coalesce(v_es_tester, false))
+    -- Se conservan los precios que tenía en cada tienda (solo las que tenían precio).
+    select coalesce(jsonb_agg(jsonb_build_object('tienda_id', t.id, 'tienda', t.nombre, 'precio', ppt.precio) order by t.nombre), '[]'::jsonb)
+      into v_precios
+      from por_probar_tienda ppt join tiendas t on t.id = ppt.tienda_id
+      where ppt.por_probar_id = v_por_probar_id and ppt.precio is not null;
+    -- Si ya eligió dónde comprarlo y ahí tenía precio, ese es el precio registrado inicial.
+    select (e->>'precio')::numeric into v_precio_registrado
+      from jsonb_array_elements(v_precios) e
+      where p_donde_comprar_tienda_id is not null and (e->>'tienda_id')::uuid = p_donde_comprar_tienda_id
+      limit 1;
+
+    insert into pendientes_compra (nombre_perfume, referencia, comentario, tienda_probada_id, fecha_prueba, donde_comprar, donde_comprar_tienda_id, es_tester, precios_tiendas, precio_registrado)
+      values (v_nombre, v_referencia, v_comentario, v_tienda_id, current_date, nullif(trim(coalesce(p_donde_comprar, '')), ''), p_donde_comprar_tienda_id, coalesce(v_es_tester, false),
+              nullif(v_precios, '[]'::jsonb), v_precio_registrado)
       returning id into v_destino_id;
     insert into historial_movimientos (tipo, snapshot, destino_id)
       values ('pendiente_compra', v_snapshot, v_destino_id) returning id into v_historial_id;
@@ -1032,14 +1055,15 @@ $$;
 -- ---------------------------------------------------------------------
 
 -- drop porque cambia la forma de la tabla retornada (se agregaron
--- "donde_comprar", "donde_comprar_tienda_id"/"donde_comprar_tienda_nombre"
--- y "es_tester")
+-- "donde_comprar", "donde_comprar_tienda_id"/"donde_comprar_tienda_nombre",
+-- "es_tester" y "precio_registrado"/"precios_tiendas")
 drop function if exists public.listar_pendientes_compra(uuid);
 create or replace function public.listar_pendientes_compra(p_token uuid)
 returns table (
   id uuid, nombre_perfume text, referencia text, comentario text,
   tienda_probada_id uuid, tienda_nombre text, fecha_prueba date, donde_comprar text,
-  donde_comprar_tienda_id uuid, donde_comprar_tienda_nombre text, es_tester boolean
+  donde_comprar_tienda_id uuid, donde_comprar_tienda_nombre text, es_tester boolean,
+  precio_registrado numeric, precios_tiendas jsonb
 )
 language plpgsql security definer set search_path = public
 as $$
@@ -1048,7 +1072,8 @@ begin
   return query
     select pc.id, pc.nombre_perfume, pc.referencia, pc.comentario,
            pc.tienda_probada_id, t.nombre, pc.fecha_prueba, pc.donde_comprar,
-           pc.donde_comprar_tienda_id, tc.nombre, pc.es_tester
+           pc.donde_comprar_tienda_id, tc.nombre, pc.es_tester,
+           pc.precio_registrado, pc.precios_tiendas
     from pendientes_compra pc
     left join tiendas t on t.id = pc.tienda_probada_id
     left join tiendas tc on tc.id = pc.donde_comprar_tienda_id
@@ -1060,10 +1085,15 @@ $$;
 -- catálogo (donde_comprar_tienda_id) y/o texto libre (donde_comprar, para
 -- "Online", "Otro", etc.) — independiente de tienda_probada_id, que es la
 -- tienda donde el perfume era "solo probar" (no la de compra).
+-- p_actualizar_precio (por defecto false) hace que el precio registrado solo
+-- se toque cuando el cliente lo manda explícitamente: así la app anterior en
+-- caché (que no conoce ese campo) no lo borra al editar otras cosas.
 drop function if exists public.editar_pendiente_compra(uuid, uuid, text, text, text, text);
+drop function if exists public.editar_pendiente_compra(uuid, uuid, text, text, text, text, uuid);
 create or replace function public.editar_pendiente_compra(
   p_token uuid, p_pendiente_id uuid, p_nombre_perfume text, p_referencia text,
-  p_comentario text, p_donde_comprar text, p_donde_comprar_tienda_id uuid default null
+  p_comentario text, p_donde_comprar text, p_donde_comprar_tienda_id uuid default null,
+  p_precio_registrado numeric default null, p_actualizar_precio boolean default false
 )
 returns void
 language plpgsql security definer set search_path = public
@@ -1075,7 +1105,8 @@ begin
         referencia = nullif(trim(p_referencia), ''),
         comentario = p_comentario,
         donde_comprar = nullif(trim(coalesce(p_donde_comprar, '')), ''),
-        donde_comprar_tienda_id = p_donde_comprar_tienda_id
+        donde_comprar_tienda_id = p_donde_comprar_tienda_id,
+        precio_registrado = case when coalesce(p_actualizar_precio, false) then p_precio_registrado else precio_registrado end
     where id = p_pendiente_id;
 end;
 $$;
@@ -1541,7 +1572,7 @@ begin
       from (
         select pc.id, pc.nombre_perfume, pc.referencia, pc.comentario, pc.fecha_prueba,
                t.nombre as tienda_nombre, pc.donde_comprar, tc.nombre as donde_comprar_tienda_nombre,
-               pc.es_tester
+               pc.es_tester, pc.precio_registrado, pc.precios_tiendas
         from pendientes_compra pc
           left join tiendas t on t.id = pc.tienda_probada_id
           left join tiendas tc on tc.id = pc.donde_comprar_tienda_id
@@ -1869,7 +1900,7 @@ grant execute on function public.deshacer_movimiento(uuid, uuid) to anon;
 grant execute on function public.listar_movimientos_recientes(uuid) to anon;
 grant execute on function public.exportar_datos(uuid) to anon;
 grant execute on function public.listar_pendientes_compra(uuid) to anon;
-grant execute on function public.editar_pendiente_compra(uuid, uuid, text, text, text, text, uuid) to anon;
+grant execute on function public.editar_pendiente_compra(uuid, uuid, text, text, text, text, uuid, numeric, boolean) to anon;
 grant execute on function public.eliminar_pendiente_compra(uuid, uuid) to anon;
 grant execute on function public.ya_lo_compre(uuid, uuid, uuid, text, numeric) to anon;
 grant execute on function public.listar_pendientes_probar(uuid) to anon;

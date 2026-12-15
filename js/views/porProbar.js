@@ -211,6 +211,24 @@ function tambienEnHtml(r) {
   return `<div class="card-tambien"><span class="chip chip-try">También en</span> ${partes.join(' · ')}</div>`;
 }
 
+// Precio registrado de un pendiente de compra (el que tenía en Por Probar) como
+// chip, y la referencia de precios por tienda como texto secundario. Se usa en
+// la tarjeta de la pestaña Pendientes y en la tarjeta azul dentro de Por Probar.
+export function chipPrecioRegistradoHtml(p) {
+  return p.precio_registrado != null
+    ? `<span class="chip chip-price">Precio registrado ${formatCLP(p.precio_registrado)}</span>`
+    : '';
+}
+
+// La referencia por tienda se muestra si hay más de una tienda con precio, o si
+// hay una sola pero no hay precio registrado (así el dato no queda invisible).
+export function referenciaPreciosHtml(p) {
+  const precios = Array.isArray(p.precios_tiendas) ? p.precios_tiendas : [];
+  if (!precios.length || (precios.length === 1 && p.precio_registrado != null)) return '';
+  const texto = precios.map((x) => `${escapeHtml(x.tienda)} ${formatCLP(x.precio)}`).join(' · ');
+  return `<div class="card-precios-ref">Precios por tienda: ${texto}</div>`;
+}
+
 function cardHtmlPendienteCompra(p) {
   return `
     <div class="card card-pendiente-compra" data-id-pendiente="${p.id}">
@@ -219,7 +237,9 @@ function cardHtmlPendienteCompra(p) {
       ${p.referencia ? `<div class="card-ref">Ref: ${escapeHtml(p.referencia)}</div>` : ''}
       <div class="card-meta">
         <span class="chip chip-pendiente">Pendiente de compra</span>
+        ${chipPrecioRegistradoHtml(p)}
       </div>
+      ${referenciaPreciosHtml(p)}
       ${p.comentario ? `<div class="card-comment">${escapeHtml(p.comentario)}</div>` : ''}
       <div class="card-actions">
         <button class="btn btn-success btn-sm" data-action="ya-lo-compre">Ya lo compré</button>
@@ -943,7 +963,7 @@ export async function handleYaLoCompre(item, onDone) {
       </div>
       <div class="form-row">
         <label>Precio</label>
-        <input type="number" name="precio" min="0" step="1" required />
+        <input type="number" name="precio" min="0" step="1" value="${item.precio_registrado ?? ''}" required />
       </div>
       <div class="modal-actions">
         <button type="button" class="btn btn-secondary" data-action="cancel">Cancelar</button>

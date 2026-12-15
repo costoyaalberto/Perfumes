@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { getTiendas } from '../store.js';
 import { openModal, closeModal, confirmDialog } from '../modal.js';
-import { storeAndPriceFieldsHtml, handleYaLoCompre } from './porProbar.js';
+import { storeAndPriceFieldsHtml, handleYaLoCompre, chipPrecioRegistradoHtml, referenciaPreciosHtml } from './porProbar.js';
 import { formatFecha, formatCLP, escapeHtml, normalizarNombre, toast } from '../utils.js';
 
 const content = document.getElementById('pendientes-content');
@@ -186,7 +186,9 @@ function cardHtml(p) {
       <div class="card-meta">
         <span class="chip chip-try">Probado en ${escapeHtml(p.tienda_nombre || '—')}</span>
         <span class="chip chip-price">${formatFecha(p.fecha_prueba)}</span>
+        ${chipPrecioRegistradoHtml(p)}
       </div>
+      ${referenciaPreciosHtml(p)}
       ${p.comentario ? `<div class="card-comment">${escapeHtml(p.comentario)}</div>` : ''}
       <div class="card-actions">
         <button class="btn btn-success btn-sm" data-action="ya-lo-compre">Ya lo compré</button>
@@ -317,6 +319,7 @@ contentAgotados.addEventListener('click', async (e) => {
 
 async function handleEditarPendienteCompra(item) {
   const tiendas = await getTiendas();
+  const preciosPorTienda = new Map((item.precios_tiendas || []).map((x) => [x.tienda_id, x.precio]));
   const el = openModal(`
     <h3>Editar pendiente de compra</h3>
     <form id="form-editar-pendiente">
@@ -340,6 +343,11 @@ async function handleEditarPendienteCompra(item) {
         <input type="text" name="donde_comprar" placeholder="Ej: AliExpress, Falabella online..." value="${escapeHtml(item.donde_comprar || '')}" />
       </div>
       <div class="form-row">
+        <label>Precio registrado</label>
+        <input type="number" name="precio_registrado" min="0" step="1" value="${item.precio_registrado ?? ''}" />
+        ${preciosPorTienda.size ? `<p class="import-format" style="margin:4px 0 0;">Al elegir una tienda se carga el precio que tenía ahí. Precios que tenía: ${[...(item.precios_tiendas || [])].map((x) => `${escapeHtml(x.tienda)} ${formatCLP(x.precio)}`).join(' · ')}</p>` : ''}
+      </div>
+      <div class="form-row">
         <label>Comentario</label>
         <textarea name="comentario" rows="2">${escapeHtml(item.comentario || '')}</textarea>
       </div>
@@ -353,6 +361,12 @@ async function handleEditarPendienteCompra(item) {
     </form>
   `);
   el.querySelector('[data-action="cancel"]').addEventListener('click', closeModal);
+  // Al elegir una tienda del catálogo se precarga el precio que el perfume tenía
+  // ahí (o queda vacío si no tenía); con "Otro / online" no se toca lo escrito.
+  el.querySelector('select[name="donde_comprar_tienda_id"]').addEventListener('change', (ev) => {
+    if (!ev.target.value) return;
+    el.querySelector('input[name="precio_registrado"]').value = preciosPorTienda.get(ev.target.value) ?? '';
+  });
   el.querySelector('[data-action="eliminar"]').addEventListener('click', async () => {
     const ok = await confirmDialog({
       title: 'Eliminar pendiente de compra',
@@ -381,6 +395,8 @@ async function handleEditarPendienteCompra(item) {
         p_comentario: fd.get('comentario') || null,
         p_donde_comprar: fd.get('donde_comprar') || null,
         p_donde_comprar_tienda_id: fd.get('donde_comprar_tienda_id') || null,
+        p_precio_registrado: fd.get('precio_registrado') ? Number(fd.get('precio_registrado')) : null,
+        p_actualizar_precio: true,
       });
       closeModal();
       toast('Guardado');
