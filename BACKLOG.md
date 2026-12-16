@@ -429,14 +429,17 @@ ampliar el CHECK de `historial_movimientos.tipo`.
 
 ---
 
-## 32. Seguridad: funciones sin validación de token — Parcial (v30)
+## 32. Cerrar acceso público a dos funciones internas de sesión (opcional, riesgo bajo)
 
-Hecho: `armar_snapshot_por_probar` (no validaba token, la usan solo otras
-funciones internas) ya no es accesible con la clave pública. Auditoría del
-resto: de 55 funciones, 49 validan token. Siguen sin validarlo y accesibles
-`validar_pin` (login; sin límite de intentos con PIN de 4 dígitos: pendiente
-decidir protección), y `token_valido` / `check_token` (internas, el frontend
-no las usa; riesgo bajo, se pueden revocar cuando se decida).
+`token_valido` y `check_token` solo las usan otras funciones internas y el
+frontend no las llama; hoy cualquiera con la clave pública puede preguntar si
+un token de sesión es válido (son UUID aleatorios, riesgo mínimo). Se pueden
+cerrar con un cambio de permisos cuando se decida. (Lo demás de este tema ya
+está hecho en v30: `armar_snapshot_por_probar` cerrada y auditoría de las 55
+funciones.)
+
+**Descartado por decisión del usuario (no volver a proponer):** bloqueo del
+login tras varios intentos fallidos del PIN.
 
 ---
 
