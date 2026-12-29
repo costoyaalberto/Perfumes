@@ -461,12 +461,9 @@ pregunta dónde se compró, con la tienda desde la que se pulsó ya
 preseleccionada. Debe ser compatible con los pendientes que hoy tienen una
 sola tienda.
 
-**Por aclarar antes de implementar**: el mensaje menciona que pasa lo mismo
-"con los perfumes por probar". En Por Probar propiamente dicho ya se pueden
-agregar varias tiendas ("+ Otra tienda"), así que lo que tiene una sola
-tienda hoy son Pendientes de Compra y las secciones Sin Stock / Sin Probador
-(antes "Pendientes por Probar"), que recuerdan una única tienda. Confirmar si
-también se quiere varias tiendas en Sin Stock / Sin Probador.
+**Alcance (aclarado por el usuario)**: solo Pendientes de Compra. Por Probar
+ya permite varias tiendas por perfume ("+ Otra tienda"), así que ahí no hay
+nada que hacer; Sin Stock y Sin Probador no se tocan.
 
 ---
 
