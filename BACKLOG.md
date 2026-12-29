@@ -443,4 +443,31 @@ login tras varios intentos fallidos del PIN.
 
 ---
 
+## 33. Varias tiendas de compra en un Pendiente de Compra
+
+**Problema**: al dejar un perfume en Pendientes de Compra solo se puede
+indicar una tienda donde comprarlo (más un canal de texto libre). Si el
+perfume se consigue en varias tiendas, la tarjeta azul aparece solo en una
+y, para que salga en otra, hoy habría que crear otro perfume duplicado solo
+por una limitación del sistema. Lo que se quiere: que el perfume aparezca en
+cada tienda donde se podría comprar, para verlo el día que se va a esa tienda.
+
+**Idea de solución**: poder elegir una o más tiendas de compra en un
+Pendiente de Compra (al pasarlo desde "Me gustó" y al editarlo). La tarjeta
+azul aparece dentro de cada una de esas tiendas en Por Probar (y suma al
+conteo de cada tienda), mostrando el precio registrado de esa tienda cuando
+lo hay (viene de la referencia de precios por tienda de v29). "Ya lo compré"
+pregunta dónde se compró, con la tienda desde la que se pulsó ya
+preseleccionada. Debe ser compatible con los pendientes que hoy tienen una
+sola tienda.
+
+**Por aclarar antes de implementar**: el mensaje menciona que pasa lo mismo
+"con los perfumes por probar". En Por Probar propiamente dicho ya se pueden
+agregar varias tiendas ("+ Otra tienda"), así que lo que tiene una sola
+tienda hoy son Pendientes de Compra y las secciones Sin Stock / Sin Probador
+(antes "Pendientes por Probar"), que recuerdan una única tienda. Confirmar si
+también se quiere varias tiendas en Sin Stock / Sin Probador.
+
+---
+
 *(Agregar más ideas acá abajo a medida que surjan, en el mismo formato.)*
